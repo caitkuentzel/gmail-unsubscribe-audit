@@ -104,6 +104,16 @@ class AuditTests(unittest.TestCase):
         later = next(row for row in audit(messages, ZONE)[1] if row["message_id"] == "fiction-later")
         self.assertEqual(later["scope"], "recipient_scope_unverified")
 
+    def test_verified_alternate_address_still_requires_list_scope_review(self):
+        messages = demo_messages()
+        alternate = "specials@shop.example"
+        messages.append(message("fiction-alternate", "2025-12-16T14:00:00", alternate, RECIPIENT,
+                                "Another sale", **{"list-id": "<offers.shop.example>"}))
+        self.assertNotIn("fiction-alternate", {row["message_id"] for row in audit(messages, ZONE)[1]})
+        _, rows = audit(messages, ZONE, {MARKETER: [alternate]})
+        later = next(row for row in rows if row["message_id"] == "fiction-alternate")
+        self.assertEqual(later["scope"], "same_company_scope_unverified")
+
     def test_api_paginates_and_includes_spam_and_trash(self):
         calls = []
 

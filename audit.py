@@ -236,7 +236,9 @@ def compare_scope(message, original, same_sender):
     return "same_sender_scope_unverified"
 
 
-def audit(messages, zone):
+def audit(messages, zone, related_senders=None):
+    aliases = {key.casefold(): {value.casefold() for value in values}
+               for key, values in (related_senders or {}).items()}
     records = {m["id"]: m for m in messages}
     received = sorted((m for m in records.values() if inbound(m)), key=lambda m: m["ms"])
     by_sender = defaultdict(list)
@@ -290,6 +292,8 @@ def audit(messages, zone):
         related = {}
         if target:
             related.update((m["id"], m) for m in by_sender[target])
+        for address in aliases.get(target, ()):
+            related.update((m["id"], m) for m in by_sender[address])
         if prior_list:
             related.update((m["id"], m) for m in by_list[prior_list])
         rfc = headers(request, "message-id").casefold()
@@ -300,6 +304,8 @@ def audit(messages, zone):
                 continue
             classification = kinds[msg["id"]]
             scope = compare_scope(msg, original, target == sender(msg))
+            if not scope and sender(msg) in aliases.get(target, ()):
+                scope = "same_company_scope_unverified"
             if not scope and classification in {"acknowledgment_candidate", "delivery_failure_candidate"}:
                 scope = "references_request"
             if not scope:
@@ -365,13 +371,15 @@ def main():
     parser.add_argument("--timezone", default="America/New_York")
     parser.add_argument("--output", type=Path, default=Path("private/report"))
     args = parser.parse_args()
+    related_senders = None
     if args.demo:
         from test_audit import demo_messages
         messages = demo_messages()
     else:
         snapshot = json.loads(args.input.read_text(encoding="utf-8"))
         messages = snapshot["messages"]
-    requests, rows = audit(messages, ZoneInfo(args.timezone))
+        related_senders = snapshot.get("related_senders")
+    requests, rows = audit(messages, ZoneInfo(args.timezone), related_senders)
     write_reports(args.output, requests, rows)
     states = Counter(request["original_state"] for request in requests)
     print(f"{len(requests)} opt-out requests. Original match status: {dict(states)}.")
