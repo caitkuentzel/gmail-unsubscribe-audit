@@ -16,6 +16,19 @@ BULK_QUERY = '{unsubscribe "email preferences" "view in browser" category:promot
 FAILURE_QUERY = '{from:mailer-daemon from:postmaster subject:"delivery status notification"}'
 
 
+def retryable(response):
+    if response.status_code in {429, 500, 502, 503, 504}:
+        return True
+    if response.status_code != 403:
+        return False
+    try:
+        error = response.json().get("error", {})
+    except ValueError:
+        return False
+    return any(item.get("reason") in {"rateLimitExceeded", "userRateLimitExceeded"}
+               for item in error.get("errors", []))
+
+
 def connect(client_file, token_file):
     try:
         from google.auth.transport.requests import AuthorizedSession, Request
@@ -43,12 +56,12 @@ def connect(client_file, token_file):
     def get(url, params):
         if not hasattr(thread, "session"):
             thread.session = AuthorizedSession(credentials)
-        response = None
-        for attempt in range(5):
+        for attempt in range(6):
             response = thread.session.get(url, params=params, timeout=35)
-            if response.status_code not in {429, 500, 502, 503, 504}:
+            if not retryable(response) or attempt == 5:
                 break
-            time.sleep(2 ** attempt)
+            retry_after = response.headers.get("Retry-After", "")
+            time.sleep(min(60, int(retry_after)) if retry_after.isdecimal() else 2 ** attempt)
         response.raise_for_status()
         return response.json()
 

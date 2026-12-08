@@ -2,9 +2,11 @@
 
 import unittest
 from datetime import date, datetime, timezone
+from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
 from audit import audit, business_days, find_request, mailto_routes, safe_cell
+from gmail_scan import retryable, search
 
 ZONE = ZoneInfo("America/New_York")
 RECIPIENT = "reader@example.com"
@@ -101,6 +103,26 @@ class AuditTests(unittest.TestCase):
         messages[4]["headers"]["to"] = "other-reader@example.com"
         later = next(row for row in audit(messages, ZONE)[1] if row["message_id"] == "fiction-later")
         self.assertEqual(later["scope"], "recipient_scope_unverified")
+
+    def test_api_paginates_and_includes_spam_and_trash(self):
+        calls = []
+
+        def get(url, params):
+            calls.append(params)
+            if not params["pageToken"]:
+                return {"messages": [{"id": "one"}], "nextPageToken": "next"}
+            return {"messages": [{"id": "two"}]}
+
+        self.assertEqual(list(search(get, "in:sent")), ["one", "two"])
+        self.assertEqual([call["includeSpamTrash"] for call in calls], ["true", "true"])
+
+    def test_api_retries_quota_errors_only(self):
+        def forbidden(reason):
+            return SimpleNamespace(status_code=403,
+                                   json=lambda: {"error": {"errors": [{"reason": reason}]}})
+
+        self.assertTrue(retryable(forbidden("rateLimitExceeded")))
+        self.assertFalse(retryable(forbidden("insufficientPermissions")))
 
 
 if __name__ == "__main__":
